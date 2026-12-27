@@ -1,0 +1,2 @@
+// Automatically re-apply sdm660-mainline PR #188 WCN3990 feature bits if apt upgrades firmware-atheros
+DPkg::Post-Invoke { "if [ -x /usr/lib/lavender/patch-ath10k-firmware.sh ]; then /usr/lib/lavender/patch-ath10k-firmware.sh || true; fi"; };

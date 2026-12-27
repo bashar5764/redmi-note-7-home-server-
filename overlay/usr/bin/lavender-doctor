@@ -1,0 +1,229 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Lavender Home Server Diagnostics, Self-Repair & Sanitized Support Bundle CLI.
+# Usage:
+#   lavender-doctor --check | --fix | --ups-status | --test-alert | --recover-net
+#                   | --backup-now | --collect-pstore | --report [FILE]
+
+MODE="${1:---check}"
+ARG2="${2:-}"
+
+ok()   { printf '  [OK]   %s\n' "$*"; }
+warn() { printf '  [WARN] %s\n' "$*"; }
+fail() { printf '  [FAIL] %s\n' "$*"; }
+
+usage() {
+  cat <<'EOF'
+lavender-doctor — Xiaomi Redmi Note 7 (xiaomi-lavender) Home Server Diagnostics
+
+Options:
+  --check            Run full health audit (services, Docker, UPS, Wi-Fi, firmware, storage)
+  --fix              Repair common issues (re-apply PR #188 ath10k bits, permissions, autotune)
+  --ups-status       Display live battery, AC/UPS mode, charge-cap sysfs knob, and temps
+  --test-alert       Send a live test alert to configured Telegram / ntfy.sh / Webhook backends
+  --recover-net      Trigger Wi-Fi connectivity watchdog recovery immediately
+  --backup-now       Run an immediate backup via lavender-backup
+  --collect-pstore   Archive ramoops /sys/fs/pstore crash logs into /var/log/lavender-pstore/
+  --report [FILE]    Generate a sanitized diagnostic report (redacts PSKs, tokens, keys)
+  -h, --help         Show this help message
+EOF
+}
+
+sanitize_stream() {
+  sed -E \
+    -e 's/(psk|password|passphrase|secret|token|api[_-]?key|bearer)[[:space:]]*[:=][[:space:]]*[^[:space:]"'\'']+/\1=<REDACTED>/Ig' \
+    -e 's/(TELEGRAM_BOT_TOKEN|TELEGRAM_CHAT_ID|NTFY_TOKEN|WEBHOOK_BEARER_TOKEN|RESTIC_PASSWORD|BORG_PASSPHRASE)=.*/\1=<REDACTED>/g' \
+    -e 's/(tskey-[a-zA-Z0-9_-]+)/<REDACTED_TAILSCALE_KEY>/g' \
+    -e 's|(https://api\.telegram\.org/bot)[^/]+|\1<REDACTED>|g' \
+    -e 's/(Authorization:[[:space:]]*Bearer[[:space:]]+)[^[:space:]]+/\1<REDACTED>/Ig'
+}
+
+cmd_check() {
+  local failures=0
+  echo "=== Lavender Home Server Health Check ($(hostname)) ==="
+
+  # 1. Hardware tier & ZRAM
+  if [[ -f /etc/lavender/hardware.env ]]; then
+    # shellcheck disable=SC1091
+    source /etc/lavender/hardware.env
+    ok "Hardware tier: RAM=${LAVENDER_MEM_TIER:-unknown} (${LAVENDER_MEM_MB:-?} MiB), Storage=${LAVENDER_STORAGE_TIER:-unknown}"
+  else
+    warn "/etc/lavender/hardware.env missing (run: sudo systemctl start lavender-autotune)"
+  fi
+
+  if swapon --show 2>/dev/null | grep -q zram; then
+    ok "ZRAM swap active ($(swapon --show=NAME,SIZE,USED --noheadings | grep zram | xargs))"
+  else
+    warn "ZRAM swap not active (expected in QEMU without zram module; check on device)"
+  fi
+
+  # 2. Core systemd services
+  for svc in docker.service caddy.service smbd.service avahi-daemon.service dockge.service lavender-ups-guard.service; do
+    if systemctl is-active --quiet "${svc}" 2>/dev/null; then
+      ok "Service active: ${svc}"
+    else
+      fail "Service NOT active: ${svc}"
+      failures=$((failures + 1))
+    fi
+  done
+
+  # CasaOS gateway check
+  if systemctl is-active --quiet casaos-gateway.service 2>/dev/null; then
+    ok "Service active: casaos-gateway.service"
+  else
+    warn "casaos-gateway.service not active"
+  fi
+
+  # 3. Docker health
+  if docker info >/dev/null 2>&1; then
+    ok "Docker Engine healthy ($(docker ps -q | wc -l) running containers)"
+  else
+    fail "Docker Engine unreachable"
+    failures=$((failures + 1))
+  fi
+
+  # 4. WCN3990 PR #188 firmware check
+  if [[ -f /var/lib/lavender/ath10k-fw-patched.sha256 ]]; then
+    ok "WCN3990 PR #188 ath10k firmware-5.bin feature bits encoded"
+  else
+    warn "WCN3990 firmware-5.bin patch stamp missing (run: sudo lavender-doctor --fix)"
+  fi
+
+  # 5. UPS & Battery anti-swelling check
+  if [[ -f /run/lavender/ups-state.json ]]; then
+    local knob mode cap
+    knob="$(jq -r '.control_knob // "none"' /run/lavender/ups-state.json 2>/dev/null || echo unknown)"
+    mode="$(jq -r '.charge_mode // "unknown"' /run/lavender/ups-state.json 2>/dev/null || echo unknown)"
+    cap="$(jq -r '.capacity_pct // "N/A"' /run/lavender/ups-state.json 2>/dev/null || echo N/A)"
+    if [[ "${knob}" != "none" ]]; then
+      ok "UPS Guard active: knob=${knob}, mode=${mode}, battery=${cap}%"
+    else
+      warn "UPS Guard active (no PM660 power_supply sysfs detected — normal in QEMU VM)"
+    fi
+  else
+    warn "UPS state file /run/lavender/ups-state.json not yet written"
+  fi
+
+  # 6. Storage headroom
+  local use_pct
+  use_pct="$(df --output=pcent / | tail -n 1 | tr -dc '0-9')"
+  if (( use_pct < 85 )); then
+    ok "Root eMMC usage healthy (${use_pct}%)"
+  else
+    warn "Root eMMC usage high (${use_pct}%)"
+  fi
+
+  if mountpoint -q /mnt/sd 2>/dev/null; then
+    ok "MicroSD mounted at /mnt/sd ($(df -h --output=avail /mnt/sd | tail -n 1 | xargs) free)"
+  else
+    ok "MicroSD not inserted (/mnt/sd standby)"
+  fi
+
+  echo "=== Check finished (failures=${failures}) ==="
+  (( failures == 0 ))
+}
+
+cmd_fix() {
+  echo "=== Lavender Self-Repair ==="
+  /usr/lib/lavender/autotune.sh || true
+  /usr/lib/lavender/patch-ath10k-firmware.sh || true
+  systemctl restart lavender-ups-guard.service 2>/dev/null || true
+  systemctl restart caddy.service dockge.service 2>/dev/null || true
+  echo "=== Repair complete ==="
+}
+
+cmd_ups_status() {
+  if [[ -f /run/lavender/ups-state.json ]]; then
+    cat /run/lavender/ups-state.json
+  else
+    python3 /usr/lib/lavender/ups-guard.py --once --dry-run
+  fi
+}
+
+cmd_test_alert() {
+  /usr/lib/lavender/alert-send.sh info "Lavender Test Alert" \
+    "Test notification triggered by lavender-doctor on $(hostname) at $(date -u +%Y-%m-%dT%H:%M:%SZ)."
+}
+
+cmd_recover_net() {
+  /usr/lib/lavender/net-watchdog.sh
+}
+
+cmd_backup_now() {
+  /usr/bin/lavender-backup
+}
+
+cmd_collect_pstore() {
+  local dest
+  dest="/var/log/lavender-pstore/$(date -u +%Y%m%d-%H%M%S)"
+  mkdir -p "${dest}"
+  if [[ -d /sys/fs/pstore ]] && [[ -n "$(ls -A /sys/fs/pstore 2>/dev/null || true)" ]]; then
+    cp -a /sys/fs/pstore/. "${dest}/"
+    echo "Collected pstore crash logs into ${dest}:"
+    ls -lh "${dest}"
+  else
+    echo "No ramoops/pstore crash logs found in /sys/fs/pstore (clean boots)."
+  fi
+}
+
+cmd_report() {
+  local out_file="${ARG2:-}"
+  local content
+  content="$(
+    {
+      echo "=== Lavender Home Server Sanitized Diagnostic Report ==="
+      echo "Generated: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      echo "Kernel:    $(uname -a)"
+      echo "Hostname:  $(hostname)"
+      echo ""
+      echo "--- Health Check ---"
+      cmd_check || true
+      echo ""
+      echo "--- Hardware Env ---"
+      cat /etc/lavender/hardware.env 2>/dev/null || echo "N/A"
+      echo ""
+      echo "--- UPS State ---"
+      cat /run/lavender/ups-state.json 2>/dev/null || echo "N/A"
+      echo ""
+      echo "--- UPS Config ---"
+      cat /etc/lavender/ups.conf 2>/dev/null || echo "N/A"
+      echo ""
+      echo "--- Alerts Config (Redacted) ---"
+      cat /etc/lavender/alerts.conf 2>/dev/null || echo "N/A"
+      echo ""
+      echo "--- Failed Systemd Units ---"
+      systemctl --failed --no-pager 2>/dev/null || true
+      echo ""
+      echo "--- Network Interfaces ---"
+      ip -br addr 2>/dev/null || true
+      echo ""
+      echo "--- Disk & Memory ---"
+      df -h / /mnt/sd 2>/dev/null || df -h /
+      free -m
+      echo ""
+      echo "--- Docker Containers ---"
+      docker ps -a --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}' 2>/dev/null || true
+    } | sanitize_stream
+  )"
+
+  if [[ -n "${out_file}" ]]; then
+    printf '%s\n' "${content}" > "${out_file}"
+    echo "Sanitized diagnostic report saved to ${out_file}"
+  else
+    printf '%s\n' "${content}"
+  fi
+}
+
+case "${MODE}" in
+  --check)          cmd_check ;;
+  --fix)            cmd_fix ;;
+  --ups-status)     cmd_ups_status ;;
+  --test-alert)     cmd_test_alert ;;
+  --recover-net)    cmd_recover_net ;;
+  --backup-now)     cmd_backup_now ;;
+  --collect-pstore) cmd_collect_pstore ;;
+  --report)         cmd_report ;;
+  -h|--help)        usage ;;
+  *) echo "Unknown option: ${MODE}" >&2; usage; exit 1 ;;
+esac

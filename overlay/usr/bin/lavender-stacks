@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Lavender Modular Docker Stack Manager (/opt/stacks)
+# Applies dynamic RAM-tier guardrails from /etc/lavender/hardware.env.
+
+STACKS_DIR="/opt/stacks"
+HW_ENV="/etc/lavender/hardware.env"
+
+if [[ -f "${HW_ENV}" ]]; then
+  # shellcheck disable=SC1090
+  source "${HW_ENV}"
+fi
+MEM_TIER="${LAVENDER_MEM_TIER:-4g}"
+
+usage() {
+  cat <<'EOF'
+lavender-stacks — Manage pre-staged ARM64 RAM-capped Docker Compose stacks
+
+Usage:
+  lavender-stacks list                List all available stacks and status
+  lavender-stacks start <stack>       Pull & start a specific stack
+  lavender-stacks stop <stack>        Stop a specific stack
+  lavender-stacks start-all           Start all Day-1 stacks (respects RAM tier)
+  lavender-stacks validate            Validate all compose.yaml files
+EOF
+}
+
+cmd_list() {
+  printf '%-20s %-10s %s\n' "STACK" "TIER" "COMPOSE"
+  printf '%-20s %-10s %s\n' "-----" "----" "-------"
+  for d in "${STACKS_DIR}"/*/; do
+    [[ -f "${d}/compose.yaml" ]] || continue
+    local name tier
+    name="$(basename "${d}")"
+    tier="$(awk -F': ' '/^# Tier:/ {print $2; exit}' "${d}/compose.yaml" 2>/dev/null || echo standard)"
+    printf '%-20s %-10s %s\n' "${name}" "${tier}" "${d}/compose.yaml"
+  done
+}
+
+cmd_start() {
+  local name="$1"
+  local dir="${STACKS_DIR}/${name}"
+  [[ -f "${dir}/compose.yaml" ]] || { echo "Unknown stack: ${name}" >&2; exit 1; }
+  if [[ "${MEM_TIER}" == "3g" && "${name}" == "nextcloud" ]]; then
+    echo "[WARN] Nextcloud is heavy for 3 GB RAM devices (ZRAM will be heavily used)."
+  fi
+  local env_args=()
+  [[ -f "${HW_ENV}" ]] && env_args+=(--env-file "${HW_ENV}")
+  docker compose "${env_args[@]}" -f "${dir}/compose.yaml" up -d
+}
+
+cmd_stop() {
+  local name="$1"
+  local dir="${STACKS_DIR}/${name}"
+  [[ -f "${dir}/compose.yaml" ]] || { echo "Unknown stack: ${name}" >&2; exit 1; }
+  docker compose -f "${dir}/compose.yaml" down
+}
+
+cmd_start_all() {
+  local day1=(adguard-home filebrowser syncthing jellyfin navidrome home-assistant mosquitto forgejo postgres)
+  if [[ "${MEM_TIER}" == "3g" ]]; then
+    echo "[WARN] 3 GB RAM device detected — starting lightweight/core stacks first with strict mem_limit + 100% ZRAM."
+  fi
+  for st in "${day1[@]}"; do
+    [[ -f "${STACKS_DIR}/${st}/compose.yaml" ]] || continue
+    echo ">>> Starting stack: ${st}"
+    cmd_start "${st}" || echo "[WARN] Failed to start ${st} (check network/logs)"
+  done
+}
+
+cmd_validate() {
+  local bad=0
+  for d in "${STACKS_DIR}"/*/; do
+    [[ -f "${d}/compose.yaml" ]] || continue
+    if docker compose -f "${d}/compose.yaml" config >/dev/null 2>&1; then
+      echo "  [OK]   $(basename "${d}")"
+    else
+      echo "  [FAIL] $(basename "${d}")"
+      bad=$((bad + 1))
+    fi
+  done
+  (( bad == 0 ))
+}
+
+case "${1:-list}" in
+  list)      cmd_list ;;
+  start)     cmd_start "${2:?stack name required}" ;;
+  stop)      cmd_stop "${2:?stack name required}" ;;
+  start-all) cmd_start_all ;;
+  validate)  cmd_validate ;;
+  -h|--help) usage ;;
+  *)         usage; exit 1 ;;
+esac

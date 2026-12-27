@@ -1,0 +1,18 @@
+[Unit]
+Description=Dockge Lightweight Docker Compose Stack Manager
+After=network.target docker.service
+Wants=docker.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/dockge
+Environment=NODE_ENV=production
+Environment=DOCKGE_PORT=5001
+Environment=DOCKGE_STACKS_DIR=/opt/stacks
+Environment=DATA_DIR=/opt/dockge/data
+ExecStart=/usr/local/bin/node /opt/dockge/node_modules/.bin/tsx /opt/dockge/backend/index.ts
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

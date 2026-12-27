@@ -1,0 +1,17 @@
+# Tier: light
+# Group: Network, Privacy & Remote Access
+services:
+  adguardhome:
+    image: adguard/adguardhome:latest
+    container_name: lavender-adguard
+    restart: unless-stopped
+    network_mode: host
+    mem_limit: ${LAVENDER_MEM_LIGHT:-192m}
+    volumes:
+      - /srv/docker/adguard/work:/opt/adguardhome/work
+      - /srv/docker/adguard/conf:/opt/adguardhome/conf
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

@@ -1,0 +1,12 @@
+[Unit]
+Description=Lavender First-Boot UFW Firewall Initialization (SSH-Safe)
+After=network.target ufw.service
+ConditionPathExists=!/var/lib/lavender/firewall-initialized
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/lavender/firewall-init.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

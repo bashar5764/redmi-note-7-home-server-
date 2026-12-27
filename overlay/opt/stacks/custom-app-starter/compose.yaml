@@ -1,0 +1,22 @@
+# Tier: light
+# Group: Developer & Self-Hosting
+# Starter template for your own Python, Node.js, or Go ARM64 microservices.
+services:
+  my-app:
+    image: python:3.12-slim
+    container_name: lavender-custom-app
+    restart: unless-stopped
+    mem_limit: ${LAVENDER_MEM_LIGHT:-192m}
+    working_dir: /app
+    command: python3 -m http.server 8000
+    ports:
+      - "8000:8000"
+    volumes:
+      - /srv/data/custom-app:/app
+    labels:
+      - "lavender.ups.pause=true"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

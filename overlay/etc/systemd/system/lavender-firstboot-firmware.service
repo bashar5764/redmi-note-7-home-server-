@@ -1,0 +1,12 @@
+[Unit]
+Description=Extract Qualcomm firmware blobs read-only on first boot (xiaomi-lavender)
+After=local-fs.target
+Before=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/lavender/firstboot-firmware.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

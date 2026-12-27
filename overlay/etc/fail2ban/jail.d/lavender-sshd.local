@@ -1,0 +1,10 @@
+[DEFAULT]
+ignoreip = 127.0.0.1/8 ::1 172.16.42.0/24
+bantime = 1h
+findtime = 10m
+maxretry = 5
+backend = systemd
+
+[sshd]
+enabled = true
+port = ssh

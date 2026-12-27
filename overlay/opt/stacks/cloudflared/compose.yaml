@@ -1,0 +1,17 @@
+# Tier: light
+# Group: Network, Privacy & Remote Access
+services:
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: lavender-cloudflared
+    restart: unless-stopped
+    network_mode: host
+    mem_limit: ${LAVENDER_MEM_LIGHT:-128m}
+    command: tunnel --no-autoupdate run
+    environment:
+      - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:-replace-with-your-tunnel-token}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

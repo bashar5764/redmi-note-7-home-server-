@@ -1,0 +1,7 @@
+[Unit]
+Description=Lavender Self-Healing WCN3990 Wi-Fi Connectivity Watchdog
+After=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/lavender/net-watchdog.sh

@@ -1,0 +1,25 @@
+# Tier: heavy (direct-play profile; avoids CPU transcoding on SDM660)
+# Group: Media & Smart Home
+services:
+  jellyfin:
+    image: jellyfin/jellyfin:latest
+    container_name: lavender-jellyfin
+    restart: unless-stopped
+    mem_limit: ${LAVENDER_MEM_HEAVY:-768m}
+    ports:
+      - "8096:8096"
+    environment:
+      - TZ=Asia/Damascus
+      - JELLYFIN_FFMPEG__EnableHardwareEncoding=false
+    volumes:
+      - /srv/docker/jellyfin/config:/config
+      - /srv/docker/jellyfin/cache:/cache
+      - /mnt/sd/media:/media:ro
+      - /srv/data/media:/media-internal:ro
+    labels:
+      - "lavender.ups.pause=true"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

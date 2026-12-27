@@ -1,0 +1,12 @@
+[Unit]
+Description=Lavender 24/7 Anti-Swelling Battery Cap, Built-In UPS & Thermal Guard
+After=local-fs.target lavender-autotune.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/lib/lavender/ups-guard.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

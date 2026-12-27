@@ -1,0 +1,3 @@
+# Keep firmware/ directory tracked while ignoring any locally extracted Qualcomm blobs.
+# Proprietary firmware must NEVER be committed to git; extract read-only on-device via droid-juicer
+# or offline via scripts/extract-firmware.sh.

@@ -1,0 +1,24 @@
+# Tier: light
+# Group: Media & Smart Home
+services:
+  navidrome:
+    image: deluan/navidrome:latest
+    container_name: lavender-navidrome
+    restart: unless-stopped
+    mem_limit: ${LAVENDER_MEM_LIGHT:-192m}
+    ports:
+      - "4533:4533"
+    environment:
+      - ND_SCANSCHEDULE=1h
+      - ND_LOGLEVEL=info
+      - ND_SESSIONTIMEOUT=24h
+    volumes:
+      - /srv/docker/navidrome/data:/data
+      - /mnt/sd/media/music:/music:ro
+    labels:
+      - "lavender.ups.pause=true"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

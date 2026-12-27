@@ -1,0 +1,12 @@
+[Unit]
+Description=Lavender Dynamic RAM/Storage Auto-Tuning (ZRAM zstd, sysctl, mem tiers)
+After=local-fs.target lavender-resize-rootfs.service
+Before=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/lavender/autotune.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

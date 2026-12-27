@@ -1,0 +1,14 @@
+[Unit]
+Description=Expand Lavender ext4 rootfs to full eMMC userdata partition on first boot
+DefaultDependencies=no
+After=local-fs.target
+Before=sysinit.target docker.service
+ConditionPathExists=!/var/lib/lavender/rootfs-resized
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/lavender/resize-rootfs.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

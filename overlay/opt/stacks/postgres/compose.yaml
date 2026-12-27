@@ -1,0 +1,21 @@
+# Tier: medium
+# Group: Developer & Self-Hosting
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: lavender-postgres
+    restart: unless-stopped
+    mem_limit: ${LAVENDER_MEM_MEDIUM:-384m}
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER:-lavender}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-change-me-in-dockge}
+      - POSTGRES_DB=${POSTGRES_DB:-appdb}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - /srv/docker/postgres/data:/var/lib/postgresql/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

@@ -1,0 +1,19 @@
+# Tier: medium
+# Group: Media & Smart Home
+services:
+  homeassistant:
+    image: ghcr.io/home-assistant/home-assistant:stable
+    container_name: lavender-homeassistant
+    restart: unless-stopped
+    network_mode: host
+    mem_limit: ${LAVENDER_MEM_MEDIUM:-512m}
+    environment:
+      - TZ=Asia/Damascus
+    volumes:
+      - /srv/docker/home-assistant/config:/config
+      - /etc/localtime:/etc/localtime:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

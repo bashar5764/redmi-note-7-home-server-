@@ -1,0 +1,12 @@
+# Lavender Home Server Reverse Proxy (Caddy)
+# Owns :80 (and :443 when you add your own domain) and proxies CasaOS + Dockge cleanly.
+
+:80 {
+	handle_path /dockge* {
+		reverse_proxy 127.0.0.1:5001
+	}
+
+	handle {
+		reverse_proxy 127.0.0.1:8080
+	}
+}

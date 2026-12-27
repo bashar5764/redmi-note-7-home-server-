@@ -1,0 +1,28 @@
+# Tier: medium
+# Group: Personal Cloud & Files
+services:
+  syncthing:
+    image: lscr.io/linuxserver/syncthing:latest
+    container_name: lavender-syncthing
+    restart: unless-stopped
+    mem_limit: ${LAVENDER_MEM_MEDIUM:-384m}
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Asia/Damascus
+    ports:
+      - "8384:8384"
+      - "22000:22000/tcp"
+      - "22000:22000/udp"
+      - "21027:21027/udp"
+    volumes:
+      - /srv/docker/syncthing/config:/config
+      - /srv/data/sync:/data/internal
+      - /mnt/sd/share:/data/microsd
+    labels:
+      - "lavender.ups.pause=true"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

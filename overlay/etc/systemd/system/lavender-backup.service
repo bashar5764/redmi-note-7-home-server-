@@ -1,0 +1,7 @@
+[Unit]
+Description=Lavender Automated UPS-Aware Backup Service
+After=local-fs.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/lavender-backup

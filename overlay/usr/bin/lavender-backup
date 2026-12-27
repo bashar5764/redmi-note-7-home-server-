@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Lavender Automated Backup Engine
+# Backs up /srv/docker, /etc/lavender, and /opt/stacks to microSD (/mnt/sd/backups)
+# and/or remote restic / borg / rsync with retention pruning.
+# Automatically skips runs while operating on UPS battery (/run/lavender/on-battery).
+
+CONF="${LAVENDER_BACKUP_CONF:-/etc/lavender/backup.conf}"
+ON_BATTERY_FLAG="${LAVENDER_ON_BATTERY_FLAG:-/run/lavender/on-battery}"
+LOG_TAG="lavender-backup"
+
+log() { logger -t "${LOG_TAG}" -- "$*"; printf '[%s] %s\n' "${LOG_TAG}" "$*"; }
+
+if [[ -f "${ON_BATTERY_FLAG}" ]]; then
+  log "UPS battery mode active (${ON_BATTERY_FLAG} present); postponing backup until AC power returns."
+  exit 0
+fi
+
+if [[ -f "${CONF}" ]]; then
+  # shellcheck disable=SC1090
+  source "${CONF}"
+fi
+
+BACKUP_SOURCES="${BACKUP_SOURCES:-/srv/docker /etc/lavender /opt/stacks}"
+LOCAL_SD_ENABLED="${LOCAL_SD_ENABLED:-1}"
+LOCAL_SD_DIR="${LOCAL_SD_DIR:-/mnt/sd/backups}"
+LOCAL_SD_KEEP_DAYS="${LOCAL_SD_KEEP_DAYS:-14}"
+REMOTE_BACKEND="${REMOTE_BACKEND:-none}"
+
+EXISTING_SOURCES=()
+for src in ${BACKUP_SOURCES}; do
+  [[ -e "${src}" ]] && EXISTING_SOURCES+=("${src}")
+done
+
+if (( ${#EXISTING_SOURCES[@]} == 0 )); then
+  log "No backup source directories found; nothing to back up."
+  exit 0
+fi
+
+STAMP="$(date -u +%Y%m%d-%H%M%S)"
+
+# 1. Local microSD backup (only when /mnt/sd is actually mounted)
+if [[ "${LOCAL_SD_ENABLED}" == "1" ]] && mountpoint -q /mnt/sd 2>/dev/null; then
+  mkdir -p "${LOCAL_SD_DIR}"
+  ARCHIVE="${LOCAL_SD_DIR}/lavender-${STAMP}.tar.zst"
+  log "Creating compressed microSD backup -> ${ARCHIVE}"
+  tar --zstd -cf "${ARCHIVE}" "${EXISTING_SOURCES[@]}"
+  find "${LOCAL_SD_DIR}" -maxdepth 1 -name 'lavender-*.tar.zst' -mtime "+${LOCAL_SD_KEEP_DAYS}" -delete || true
+  log "MicroSD backup complete (retention: ${LOCAL_SD_KEEP_DAYS} days)."
+else
+  log "MicroSD not mounted at /mnt/sd; skipping local microSD archive."
+fi
+
+# 2. Optional remote backup backend
+case "${REMOTE_BACKEND}" in
+  none|"")
+    ;;
+  restic)
+    export RESTIC_REPOSITORY="${RESTIC_REPOSITORY:?RESTIC_REPOSITORY must be set}"
+    export RESTIC_PASSWORD="${RESTIC_PASSWORD:?RESTIC_PASSWORD must be set}"
+    log "Running restic backup to ${RESTIC_REPOSITORY}..."
+    restic snapshots >/dev/null 2>&1 || restic init
+    restic backup "${EXISTING_SOURCES[@]}"
+    restic forget --prune --keep-daily "${RESTIC_KEEP_DAILY:-7}" --keep-weekly "${RESTIC_KEEP_WEEKLY:-4}"
+    ;;
+  borg)
+    export BORG_REPO="${BORG_REPO:?BORG_REPO must be set}"
+    export BORG_PASSPHRASE="${BORG_PASSPHRASE:?BORG_PASSPHRASE must be set}"
+    log "Running borg backup to ${BORG_REPO}..."
+    borg create --compression zstd "::lavender-${STAMP}" "${EXISTING_SOURCES[@]}"
+    borg prune --keep-daily "${BORG_KEEP_DAILY:-7}" --keep-weekly "${BORG_KEEP_WEEKLY:-4}"
+    ;;
+  rsync)
+    [[ -n "${RSYNC_DEST:-}" ]] || { log "RSYNC_DEST not set"; exit 1; }
+    log "Running rsync backup to ${RSYNC_DEST}..."
+    RSYNC_OPTS=(-aHAX --delete)
+    [[ -n "${RSYNC_SSH_KEY:-}" ]] && RSYNC_OPTS+=(-e "ssh -i ${RSYNC_SSH_KEY} -o StrictHostKeyChecking=accept-new")
+    rsync "${RSYNC_OPTS[@]}" "${EXISTING_SOURCES[@]}" "${RSYNC_DEST}"
+    ;;
+  *)
+    log "Unknown REMOTE_BACKEND='${REMOTE_BACKEND}'"
+    exit 1
+    ;;
+esac
+
+log "Backup cycle finished."

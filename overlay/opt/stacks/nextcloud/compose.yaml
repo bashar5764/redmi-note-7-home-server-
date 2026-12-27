@@ -1,0 +1,24 @@
+# Tier: heavy (4 GB+ RAM recommended)
+# Group: Personal Cloud & Files
+services:
+  nextcloud:
+    image: nextcloud:stable-apache
+    container_name: lavender-nextcloud
+    restart: unless-stopped
+    mem_limit: ${LAVENDER_MEM_HEAVY:-768m}
+    ports:
+      - "8088:80"
+    environment:
+      - SQLITE_DATABASE=nextcloud
+      - PHP_MEMORY_LIMIT=384M
+      - PHP_UPLOAD_LIMIT=2G
+    volumes:
+      - /srv/docker/nextcloud/html:/var/www/html
+      - /mnt/sd/share:/mnt/microsd
+    labels:
+      - "lavender.ups.pause=true"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

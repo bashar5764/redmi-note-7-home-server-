@@ -1,0 +1,31 @@
+# Build artifacts and temporary directories
+build/
+work/
+out/
+*.img
+*.img.xz
+*.zip
+*.tar.gz
+*.tar.xz
+*.deb
+*.log
+
+# Never commit extracted proprietary Qualcomm firmware blobs
+firmware/*
+!firmware/.gitkeep
+**/*.mbn
+**/*.mdt
+**/*.b0[0-9]
+**/*.b1[0-9]
+**/*.b2[0-9]
+**/*.tlv
+**/firmware-5.bin*
+**/board-2.bin*
+**/crnv21.bin
+
+# Python & editor caches
+__pycache__/
+*.pyc
+.DS_Store
+*.swp
+config/build.env

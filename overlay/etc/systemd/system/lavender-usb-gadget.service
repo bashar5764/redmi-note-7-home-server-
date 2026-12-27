@@ -1,0 +1,12 @@
+[Unit]
+Description=Lavender Always-On Emergency USB-C Gadget SSH (172.16.42.1)
+After=local-fs.target systemd-udevd.service
+Before=docker.service ssh.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/lavender/usb-gadget.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

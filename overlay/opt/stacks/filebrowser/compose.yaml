@@ -1,0 +1,22 @@
+# Tier: light
+# Group: Personal Cloud & Files
+services:
+  filebrowser:
+    image: filebrowser/filebrowser:latest
+    container_name: lavender-filebrowser
+    restart: unless-stopped
+    mem_limit: ${LAVENDER_MEM_LIGHT:-192m}
+    ports:
+      - "8085:80"
+    volumes:
+      - /srv/data:/srv/internal
+      - /mnt/sd:/srv/microsd
+      - /srv/docker/filebrowser/database:/database
+      - /srv/docker/filebrowser/config:/config
+    labels:
+      - "lavender.ups.pause=true"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

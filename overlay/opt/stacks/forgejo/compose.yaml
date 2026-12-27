@@ -1,0 +1,26 @@
+# Tier: light
+# Group: Developer & Self-Hosting
+services:
+  forgejo:
+    image: codeberg.org/forgejo/forgejo:9
+    container_name: lavender-forgejo
+    restart: unless-stopped
+    mem_limit: ${LAVENDER_MEM_MEDIUM:-384m}
+    environment:
+      - USER_UID=1000
+      - USER_GID=1000
+      - FORGEJO__database__DB_TYPE=sqlite3
+    ports:
+      - "3000:3000"
+      - "2222:22"
+    volumes:
+      - /srv/docker/forgejo/data:/data
+      - /etc/timezone:/etc/timezone:ro
+      - /etc/localtime:/etc/localtime:ro
+    labels:
+      - "lavender.ups.pause=true"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

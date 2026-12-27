@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Interactive First-Boot Headless Setup Wizard for Xiaomi Redmi Note 7 Home Server.
+# Guides beginners step-by-step via USB-C SSH (ssh admin@172.16.42.1) through:
+#   1. Password & SSH public key setup
+#   2. Wi-Fi scan, connect, regulatory domain & optional static IP + hostname/timezone
+#   3. Remote access (Tailscale, WireGuard wg-easy, Cloudflare Tunnel)
+#   4. UPS & Thermal Alerts (Telegram / ntfy.sh / Webhook) + live test alert
+#   5. Pulling & starting Day-1 Docker stacks with RAM-tier guardrails
+
+STAMP="/var/lib/lavender/setup-complete"
+
+usage() {
+  cat <<'EOF'
+lavender-setup — First-Boot Interactive Setup Wizard for Redmi Note 7 Home Server
+
+Usage:
+  sudo lavender-setup           Run the full interactive setup wizard
+  lavender-setup --help         Show this help message
+EOF
+}
+
+if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
+  usage
+  exit 0
+fi
+
+if [[ "$(id -u)" -ne 0 ]]; then
+  exec sudo "$0" "$@"
+fi
+
+echo "============================================================"
+echo "  Welcome to Lavender Home Server Setup Wizard"
+echo "  Device: Xiaomi Redmi Note 7 (xiaomi-lavender)"
+echo "============================================================"
+echo ""
+
+# Step 1: Security (Password & SSH Key)
+echo "[1/5] Account Security (user: admin)"
+read -r -p "Change default password for 'admin' now? [Y/n]: " ans
+if [[ ! "${ans,,}" =~ ^n ]]; then
+  passwd admin || true
+fi
+
+read -r -p "Paste an optional SSH public key for passwordless login (leave empty to skip): " pubkey
+if [[ -n "${pubkey}" ]]; then
+  mkdir -p /home/admin/.ssh
+  printf '%s\n' "${pubkey}" >> /home/admin/.ssh/authorized_keys
+  chmod 700 /home/admin/.ssh
+  chmod 600 /home/admin/.ssh/authorized_keys
+  chown -R admin:admin /home/admin/.ssh
+  echo "  -> SSH public key installed."
+fi
+
+# Step 2: Wi-Fi, Regdomain, Hostname & Timezone
+echo ""
+echo "[2/5] Wi-Fi & System Identity"
+read -r -p "Hostname [$(hostname)]: " new_host
+if [[ -n "${new_host}" ]]; then
+  hostnamectl set-hostname "${new_host}" || true
+fi
+read -r -p "Timezone [$(cat /etc/timezone 2>/dev/null || echo Asia/Damascus)]: " new_tz
+if [[ -n "${new_tz}" ]]; then
+  timedatectl set-timezone "${new_tz}" || true
+fi
+read -r -p "Wi-Fi Country Code (2-letter ISO, e.g. US, DE, SY, GB) [00]: " regdom
+if [[ -n "${regdom}" ]]; then
+  iw reg set "${regdom^^}" 2>/dev/null || true
+fi
+
+if ip link show wlan0 >/dev/null 2>&1; then
+  read -r -p "Scan and connect to a Wi-Fi network now? [Y/n]: " do_wifi
+  if [[ ! "${do_wifi,,}" =~ ^n ]]; then
+    nmcli device wifi rescan 2>/dev/null || true
+    sleep 2
+    nmcli device wifi list || true
+    read -r -p "Enter Wi-Fi SSID: " ssid
+    if [[ -n "${ssid}" ]]; then
+      read -r -s -p "Enter Wi-Fi Password: " wifi_pw
+      echo ""
+      nmcli device wifi connect "${ssid}" password "${wifi_pw}" || echo "  [WARN] Connection failed; retry later with nmcli."
+      read -r -p "Set a static IPv4 address on Wi-Fi? (e.g. 192.168.1.50/24, empty for DHCP): " static_ip
+      if [[ -n "${static_ip}" ]]; then
+        read -r -p "Gateway IP (e.g. 192.168.1.1): " gw_ip
+        read -r -p "DNS Server (e.g. 1.1.1.1): " dns_ip
+        nmcli connection modify "${ssid}" ipv4.addresses "${static_ip}" ipv4.gateway "${gw_ip}" ipv4.dns "${dns_ip:-1.1.1.1}" ipv4.method manual || true
+        nmcli connection up "${ssid}" || true
+      fi
+    fi
+  fi
+fi
+
+# Step 3: Remote Access (Tailscale / WireGuard / Cloudflare Tunnel)
+echo ""
+echo "[3/5] Remote Access (CGNAT-proof VPN)"
+read -r -p "Authenticate Tailscale now? [Y/n]: " do_ts
+if [[ ! "${do_ts,,}" =~ ^n ]]; then
+  systemctl enable --now tailscaled || true
+  tailscale up --ssh || true
+fi
+
+# Step 4: UPS & Thermal Alerts
+echo ""
+echo "[4/5] UPS Power-Outage & Thermal Alerts"
+echo "  1) Telegram Bot"
+echo "  2) ntfy.sh"
+echo "  3) HTTP Webhook"
+echo "  4) Skip for now"
+read -r -p "Select alert backend [4]: " alert_choice
+case "${alert_choice:-4}" in
+  1)
+    read -r -p "Telegram Bot Token: " tg_tok
+    read -r -p "Telegram Chat ID: " tg_chat
+    sed -i \
+      -e "s/^TELEGRAM_ENABLED=.*/TELEGRAM_ENABLED=1/" \
+      -e "s|^TELEGRAM_BOT_TOKEN=.*|TELEGRAM_BOT_TOKEN=\"${tg_tok}\"|" \
+      -e "s|^TELEGRAM_CHAT_ID=.*|TELEGRAM_CHAT_ID=\"${tg_chat}\"|" \
+      /etc/lavender/alerts.conf
+    lavender-doctor --test-alert || true
+    ;;
+  2)
+    read -r -p "ntfy Topic URL (e.g. https://ntfy.sh/my-lavender-srv): " ntfy_url
+    sed -i \
+      -e "s/^NTFY_ENABLED=.*/NTFY_ENABLED=1/" \
+      -e "s|^NTFY_URL=.*|NTFY_URL=\"${ntfy_url}\"|" \
+      /etc/lavender/alerts.conf
+    lavender-doctor --test-alert || true
+    ;;
+  3)
+    read -r -p "Webhook URL: " wh_url
+    sed -i \
+      -e "s/^WEBHOOK_ENABLED=.*/WEBHOOK_ENABLED=1/" \
+      -e "s|^WEBHOOK_URL=.*|WEBHOOK_URL=\"${wh_url}\"|" \
+      /etc/lavender/alerts.conf
+    lavender-doctor --test-alert || true
+    ;;
+  *) echo "  -> Skipped alert setup (configure anytime in /etc/lavender/alerts.conf)." ;;
+esac
+
+# Step 5: Docker Home Server Stacks
+echo ""
+echo "[5/5] Pre-Staged Docker Stacks (visible in Dockge at :5001)"
+lavender-stacks list
+echo ""
+read -r -p "Enter space-separated stack names to pull & start now (or 'all', or empty to manage via Dockge/CasaOS): " stacks_in
+if [[ "${stacks_in}" == "all" ]]; then
+  lavender-stacks start-all
+elif [[ -n "${stacks_in}" ]]; then
+  for st in ${stacks_in}; do
+    lavender-stacks start "${st}" || true
+  done
+fi
+
+mkdir -p /var/lib/lavender
+touch "${STAMP}"
+echo ""
+echo "============================================================"
+echo "  Setup complete! Web Dashboards:"
+echo "    CasaOS : http://$(hostname).local  (port 80 / 8080)"
+echo "    Dockge : http://$(hostname).local:5001"
+echo "  Run 'sudo lavender-doctor --check' anytime to verify health."
+echo "============================================================"

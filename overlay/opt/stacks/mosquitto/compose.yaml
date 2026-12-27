@@ -1,0 +1,20 @@
+# Tier: light
+# Group: Media & Smart Home
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: lavender-mosquitto
+    restart: unless-stopped
+    mem_limit: 96m
+    ports:
+      - "1883:1883"
+      - "9001:9001"
+    volumes:
+      - /srv/docker/mosquitto/config:/mosquitto/config
+      - /srv/docker/mosquitto/data:/mosquitto/data
+      - /srv/docker/mosquitto/log:/mosquitto/log
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
