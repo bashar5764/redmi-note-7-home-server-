@@ -35,7 +35,7 @@ require_cmd git
 KERNEL_OUT="${BUILD_DIR}/kernel-out"
 ROOTFS_DIR="${WORK_DIR}/rootfs"
 CACHE_DIR="${WORK_DIR}/cache"
-OUT_IMG="${OUT_DIR}/debian-lavender-server.img"
+OUT_IMG="${OUT_ROOTFS_IMG}"
 NODE_VER="v22.14.0"
 
 [[ -f "${KERNEL_OUT}/kernelrelease" ]] || die "Kernel not built yet. Run scripts/build-kernel.sh first."
@@ -339,13 +339,24 @@ EOF
 ::1         localhost ip6-localhost ip6-loopback
 EOF
 
-  cat > "${ROOTFS_DIR}/etc/fstab" <<EOF
-# Xiaomi Redmi Note 7 (xiaomi-lavender) 24/7 Headless Home Server fstab
+  mkdir -p "${ROOTFS_DIR}/etc/lavender"
+  printf 'EDITION=%s\nROOTFS_LABEL=%s\n' "${EDITION}" "${ROOTFS_LABEL}" > "${ROOTFS_DIR}/etc/lavender/edition"
+
+  if [[ "${EDITION}" == "dualboot-sd" ]]; then
+    cat > "${ROOTFS_DIR}/etc/fstab" <<EOF
+# Xiaomi Redmi Note 7 (xiaomi-lavender) Dual-Boot MicroSD Home Server fstab
+# Root filesystem lives on MicroSD partition 1 (LABEL=LAVENDER_SD); Android internal eMMC is untouched.
+LABEL=${ROOTFS_LABEL}  /        ext4  noatime,commit=60,errors=remount-ro  0  1
+EOF
+  else
+    cat > "${ROOTFS_DIR}/etc/fstab" <<EOF
+# Xiaomi Redmi Note 7 (xiaomi-lavender) Dedicated 24/7 Internal eMMC Home Server fstab
 LABEL=${ROOTFS_LABEL}  /        ext4  noatime,commit=60,errors=remount-ro  0  1
 /dev/mmcblk1p1         /mnt/sd  auto  defaults,noatime,nofail,x-systemd.device-timeout=5s  0  2
 EOF
+  fi
 
-  mkdir -p "${ROOTFS_DIR}/mnt/sd" "${ROOTFS_DIR}/srv/data" "${ROOTFS_DIR}/srv/docker" "${ROOTFS_DIR}/var/lib/lavender"
+  mkdir -p "${ROOTFS_DIR}/mnt/sd" "${ROOTFS_DIR}/srv/data" "${ROOTFS_DIR}/srv/docker" "${ROOTFS_DIR}/srv/backups" "${ROOTFS_DIR}/var/lib/lavender"
 
   chroot "${ROOTFS_DIR}" /usr/bin/env DEBIAN_FRONTEND=noninteractive bash -euo pipefail -c '
     ln -sf "/usr/share/zoneinfo/'"${DEFAULT_TIMEZONE}"'" /etc/localtime
@@ -360,7 +371,7 @@ EOF
     fi
     echo "'"${DEFAULT_USER}"':'"${DEFAULT_PASSWORD}"'" | chpasswd
     echo "root:'"${DEFAULT_PASSWORD}"'" | chpasswd
-    chown -R "'"${DEFAULT_USER}"':'"${DEFAULT_USER}"'" /srv/data /srv/docker
+    chown -R "'"${DEFAULT_USER}"':'"${DEFAULT_USER}"'" /srv/data /srv/docker /srv/backups
 
     # Allow password login over SSH (user prompted to change & add pubkey in lavender-setup)
     sed -i "s/^#*PermitRootLogin.*/PermitRootLogin yes/" /etc/ssh/sshd_config

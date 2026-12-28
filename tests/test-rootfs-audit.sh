@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Deep stability audit of the built Debian 13 (Trixie) arm64 rootfs and final ext4 image
-# for Xiaomi Redmi Note 7 (xiaomi-lavender). Runs inside the Docker builder container.
+# Deep stability audit of the built Debian 13 (Trixie) arm64 rootfs and final image
+# for Xiaomi Redmi Note 7 (xiaomi-lavender). Supports EDITION=emmc and EDITION=dualboot-sd.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../scripts/common.sh
 source "${SCRIPT_DIR}/../scripts/common.sh"
 
 ROOTFS_DIR="${WORK_DIR}/rootfs"
-OUT_IMG="${OUT_DIR}/debian-lavender-server.img"
+OUT_IMG="${OUT_ROOTFS_IMG}"
 
 [[ -d "${ROOTFS_DIR}/etc" ]] || die "Rootfs directory not found: ${ROOTFS_DIR} (run make rootfs first)"
 [[ -f "${OUT_IMG}" ]] || die "Built rootfs image not found: ${OUT_IMG}"
 
-echo "=== Deep Stability Audit for Xiaomi Redmi Note 7 Debian Home Server ==="
+echo "=== Deep Stability Audit for Xiaomi Redmi Note 7 Debian Home Server (EDITION=${EDITION}) ==="
 
 # 1. Verify offline boot-stall wait-online services are masked
 for masked in systemd-networkd-wait-online.service NetworkManager-wait-online.service; do
@@ -64,6 +64,7 @@ for bin in \
   usr/bin/lavender-setup \
   usr/bin/lavender-backup \
   usr/bin/lavender-stacks \
+  usr/bin/lavender-dualboot \
   usr/bin/lavender-status-tui \
   usr/lib/lavender/firewall-init.sh \
   usr/local/bin/pil-squasher \
@@ -85,15 +86,21 @@ echo "[PASS] CA trust store verified ($(stat -c %s "${CA_CERT}") bytes)."
 [[ -f "${ROOTFS_DIR}/etc/apt/apt.conf.d/99-lavender-ath10k-fw" ]] || die "APT Post-Invoke hook for ath10k missing!"
 echo "[PASS] WCN3990 PR #188 firmware-5.bin feature patch & APT hook verified."
 
-# 6. Verify SSH-safe firewall init and no build leftovers
+# 6. Verify edition-specific fstab, SSH-safe firewall init, and zero build leftovers
 grep -q '22/tcp' "${ROOTFS_DIR}/usr/lib/lavender/firewall-init.sh" || die "firewall-init.sh missing 22/tcp allow rule!"
 [[ ! -e "${ROOTFS_DIR}/usr/bin/qemu-aarch64-static" ]] || die "Build-only qemu-aarch64-static left inside rootfs!"
 [[ ! -e "${ROOTFS_DIR}/usr/sbin/policy-rc.d" ]] || die "Build-only policy-rc.d left inside rootfs!"
+grep -q "EDITION=${EDITION}" "${ROOTFS_DIR}/etc/lavender/edition" || die "/etc/lavender/edition does not match EDITION=${EDITION}"
 grep -q "LABEL=${ROOTFS_LABEL}" "${ROOTFS_DIR}/etc/fstab" || die "/etc/fstab missing LABEL=${ROOTFS_LABEL}"
-echo "[PASS] SSH-safe firewall init verified, fstab verified, zero build-only leftovers."
+if [[ "${EDITION}" == "dualboot-sd" ]]; then
+  if grep -q '/mnt/sd' "${ROOTFS_DIR}/etc/fstab"; then
+    die "Dual-Boot MicroSD /etc/fstab must NOT contain /mnt/sd mount entry (would conflict with root mmcblk1p1)!"
+  fi
+fi
+echo "[PASS] Edition (${EDITION}), SSH-safe firewall init, fstab, and zero build leftovers verified."
 
 # 7. Verify ext4 filesystem integrity on final packed image
 e2fsck -fn "${OUT_IMG}" >/dev/null
 echo "[PASS] e2fsck -fn clean on ${OUT_IMG}."
 
-echo "=== Deep Stability Audit PASSED ==="
+echo "=== Deep Stability Audit PASSED (${EDITION}) ==="

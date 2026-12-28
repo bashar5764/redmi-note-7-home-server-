@@ -1,17 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Automated Live QEMU aarch64 VM Smoke Test (`make vm-smoke`)
-# Boots an isolated copy of out/debian-lavender-server.img using Debian Trixie's generic
-# linux-image-arm64 virt kernel (strictly temporary for QEMU; original image untouched),
-# SSHes into the live system, and asserts:
-#   - Zero unexpected failed systemd units
-#   - Docker Engine + Compose v2 active
-#   - Caddy (:80), CasaOS (:8080), and Dockge (:5001) return HTTP 200
-#   - lavender-doctor --check passes
-#   - lavender-ups-guard.service active and writing /run/lavender/ups-state.json
-#   - lavender-status-tui --once renders dashboard + ASCII QR
-#   - lavender-setup --help and lavender-stacks list succeed
+# Automated Live QEMU aarch64 VM Smoke Test (`make vm-smoke [EDITION=emmc|dualboot-sd]`)
+#   - EDITION=emmc:        Boots out/debian-lavender-server.img (LABEL=LAVENDER_SRV)
+#   - EDITION=dualboot-sd: Boots the REAL BalenaEtcher/Rufus MBR full-disk image
+#                          out/debian-lavender-dualboot-sd-sdcard.img expanded by +1 GiB to
+#                          LIVE-VERIFY automatic MicroSD partition + ext4 expansion on /dev/vda1!
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
@@ -22,12 +16,17 @@ require_cmd sshpass
 require_cmd ssh
 require_cmd docker
 
-ROOTFS_IMG="${OUT_DIR}/debian-lavender-server.img"
 WORK_VM="${LAVENDER_VM_WORKDIR:-/tmp/lavender-vm-smoke}"
 SSH_PORT="${LAVENDER_VM_SSH_PORT:-2222}"
 QEMU_PID=""
 
-[[ -f "${ROOTFS_IMG}" ]] || die "Built rootfs image not found: ${ROOTFS_IMG} (run make rootfs first)"
+if [[ "${EDITION}" == "dualboot-sd" ]]; then
+  SRC_DISK="${OUT_SDCARD_IMG}"
+  [[ -f "${SRC_DISK}" ]] || die "Built Dual-Boot SD disk image not found: ${SRC_DISK} (run make dualboot-sd first)"
+else
+  SRC_DISK="${OUT_ROOTFS_IMG}"
+  [[ -f "${SRC_DISK}" ]] || die "Built rootfs image not found: ${SRC_DISK} (run make rootfs first)"
+fi
 
 cleanup() {
   if [[ -n "${QEMU_PID}" ]] && kill -0 "${QEMU_PID}" 2>/dev/null; then
@@ -58,22 +57,35 @@ if [[ ! -f "${VIRT_DIR}/vmlinuz" || ! -f "${VIRT_DIR}/initrd.img" ]]; then
     "
 fi
 
-# 2. Clone built rootfs into an isolated VM disk & inject ONLY temporary virt kernel modules
-VM_DISK="${WORK_VM}/vm-rootfs.img"
-log "Cloning isolated VM copy of ${ROOTFS_IMG} -> ${VM_DISK}..."
-cp --sparse=always "${ROOTFS_IMG}" "${VM_DISK}"
+# 2. Clone built disk into an isolated VM copy & inject ONLY temporary virt kernel modules
+VM_DISK="${WORK_VM}/vm-disk-${EDITION}.img"
+log "Cloning isolated VM copy of ${SRC_DISK} -> ${VM_DISK}..."
+cp --sparse=always "${SRC_DISK}" "${VM_DISK}"
 
-docker run --rm --privileged \
-  -v "${WORK_VM}:/vm" \
-  lavender-debian-builder:latest bash -euo pipefail -c '
-    mkdir -p /mnt/vm
-    mount -o loop /vm/vm-rootfs.img /mnt/vm
-    cp -a /vm/virt-kernel/modules/* /mnt/vm/usr/lib/modules/
-    umount /mnt/vm
-  '
+if [[ "${EDITION}" == "dualboot-sd" ]]; then
+  # Grow the isolated VM disk by +1 GiB to simulate flashing onto a larger MicroSD card
+  truncate -s +1G "${VM_DISK}"
+  docker run --rm --privileged \
+    -v "${WORK_VM}:/vm" \
+    lavender-debian-builder:latest bash -euo pipefail -c "
+      mkdir -p /mnt/vm
+      mount -o loop,offset=4194304 /vm/vm-disk-${EDITION}.img /mnt/vm
+      cp -a /vm/virt-kernel/modules/* /mnt/vm/usr/lib/modules/
+      umount /mnt/vm
+    "
+else
+  docker run --rm --privileged \
+    -v "${WORK_VM}:/vm" \
+    lavender-debian-builder:latest bash -euo pipefail -c "
+      mkdir -p /mnt/vm
+      mount -o loop /vm/vm-disk-${EDITION}.img /mnt/vm
+      cp -a /vm/virt-kernel/modules/* /mnt/vm/usr/lib/modules/
+      umount /mnt/vm
+    "
+fi
 
 # 3. Boot QEMU aarch64 VM
-log "Booting Debian ${DEBIAN_SUITE} arm64 Home Server in qemu-system-aarch64 (SSH port ${SSH_PORT})..."
+log "Booting Debian ${DEBIAN_SUITE} arm64 Home Server (${EDITION}, LABEL=${ROOTFS_LABEL}) in qemu-system-aarch64..."
 qemu-system-aarch64 \
   -machine virt \
   -cpu cortex-a53 \
@@ -86,15 +98,14 @@ qemu-system-aarch64 \
   -drive "if=virtio,format=raw,file=${VM_DISK}" \
   -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${SSH_PORT}-:22" \
   -device virtio-net-pci,netdev=net0,romfile="" \
-  > "${WORK_VM}/qemu-serial.log" 2>&1 &
+  > "${WORK_VM}/qemu-serial-${EDITION}.log" 2>&1 &
 QEMU_PID=$!
 
-# Wait up to 180s for SSH inside TCG QEMU
 SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -p "${SSH_PORT}")
 READY=0
 for i in $(seq 1 60); do
   if ! kill -0 "${QEMU_PID}" 2>/dev/null; then
-    tail -n 50 "${WORK_VM}/qemu-serial.log" || true
+    tail -n 50 "${WORK_VM}/qemu-serial-${EDITION}.log" || true
     die "QEMU exited prematurely during boot!"
   fi
   if sshpass -p "${DEFAULT_PASSWORD}" ssh "${SSH_OPTS[@]}" "root@127.0.0.1" "true" >/dev/null 2>&1; then
@@ -106,15 +117,14 @@ for i in $(seq 1 60); do
 done
 
 if [[ "${READY}" != "1" ]]; then
-  tail -n 60 "${WORK_VM}/qemu-serial.log" || true
+  tail -n 60 "${WORK_VM}/qemu-serial-${EDITION}.log" || true
   die "Timed out waiting for QEMU VM SSH on port ${SSH_PORT}."
 fi
 
-# Give systemd + CasaOS + Dockge + Docker a moment to settle under TCG emulation
 sleep 15
 
-log "Running live in-VM smoke assertions..."
-sshpass -p "${DEFAULT_PASSWORD}" ssh "${SSH_OPTS[@]}" "root@127.0.0.1" bash -euo pipefail <<'EOF'
+log "Running live in-VM smoke assertions (${EDITION})..."
+sshpass -p "${DEFAULT_PASSWORD}" ssh "${SSH_OPTS[@]}" "root@127.0.0.1" EDITION="${EDITION}" ROOTFS_LABEL="${ROOTFS_LABEL}" bash -euo pipefail <<'EOF'
   echo "=== [VM] Systemd status ==="
   systemctl --failed --no-pager || true
   FAILED_UNITS="$(systemctl --failed --no-legend --plain | awk '{print $1}' | grep -vE '^(systemd-remount-fs|fstrim)' || true)"
@@ -124,6 +134,21 @@ sshpass -p "${DEFAULT_PASSWORD}" ssh "${SSH_OPTS[@]}" "root@127.0.0.1" bash -euo
     exit 1
   fi
   echo "[PASS] Zero unexpected failed systemd units."
+
+  echo "=== [VM] Edition & Rootfs Auto-Expand Check ==="
+  grep -q "EDITION=${EDITION}" /etc/lavender/edition
+  ROOT_DEV="$(findmnt -n -o SOURCE /)"
+  ROOT_SIZE_MB="$(df -m --output=size / | tail -n 1 | tr -d ' ')"
+  echo "  Root device: ${ROOT_DEV}, Root size: ${ROOT_SIZE_MB} MiB"
+  if [[ "${EDITION}" == "dualboot-sd" ]]; then
+    # Verify parted + resize2fs auto-expanded the +1 GiB extra disk space (> 5500 MiB)
+    if (( ROOT_SIZE_MB < 5500 )); then
+      echo "[FAIL] Expected Dual-Boot SD rootfs to auto-expand > 5500 MiB, got ${ROOT_SIZE_MB} MiB!" >&2
+      exit 1
+    fi
+    lavender-dualboot status | grep -q "Dual-Boot Button Combos"
+    echo "[PASS] Dual-Boot MicroSD auto-expanded to ${ROOT_SIZE_MB} MiB and lavender-dualboot CLI verified."
+  fi
 
   echo "=== [VM] Docker Engine & Compose v2 ==="
   docker info >/dev/null
@@ -161,7 +186,7 @@ sshpass -p "${DEFAULT_PASSWORD}" ssh "${SSH_OPTS[@]}" "root@127.0.0.1" bash -euo
   lavender-setup --help >/dev/null
   STACKS_OUT="$(lavender-stacks list)"
   grep -q "adguard-home" <<< "${STACKS_OUT}"
-  echo "[PASS] All Lavender services, UFW firewall, Web UIs, and CLIs verified live in QEMU aarch64!"
+  echo "[PASS] All Lavender services, UFW firewall, Web UIs, and CLIs verified live in QEMU aarch64 (${EDITION})!"
 EOF
 
-log "=== QEMU aarch64 VM Smoke Test PASSED! ==="
+log "=== QEMU aarch64 VM Smoke Test PASSED (${EDITION})! ==="

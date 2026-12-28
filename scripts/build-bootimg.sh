@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Packs Android v0 boot images for all 3 Redmi Note 7 display panels
-# (boot-tianma.img, boot-shenchao.img, boot-boe.img) plus disabled-AVB vbmeta.img.
+# Packs Android v0 boot images for all 3 Redmi Note 7 display panels plus disabled-AVB vbmeta.img.
+#   EDITION=emmc         -> out/boot-{tianma,shenchao,boe}.img     (root=LABEL=LAVENDER_SRV)
+#   EDITION=dualboot-sd  -> out/boot-sd-{tianma,shenchao,boe}.img  (root=LABEL=LAVENDER_SD)
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
@@ -16,17 +17,29 @@ ALLOW_MINIMAL_INITRAMFS="no"
 usage() {
   cat <<EOF
 Usage: $0 [options]
-  --kernel <path>           Path to arm64 Image (default: build/kernel-out/Image)
-  --dtb-dir <dir>           Directory containing sdm660-xiaomi-lavender-{tianma,shenchao,boe}.dtb
-  --initramfs <path>        Path to initramfs cpio image (default: build/kernel-out/initramfs-lavender.img)
-  --minimal-initramfs       Generate a minimal gzip cpio stub if initramfs does not exist yet
-  --panels "<list>"         Space-separated panel list (default: "${PANELS}")
-  --out-dir <dir>           Output directory (default: out/)
+  --edition <emmc|dualboot-sd> Target edition (default: ${EDITION})
+  --kernel <path>              Path to arm64 Image (default: build/kernel-out/Image)
+  --dtb-dir <dir>              Directory containing sdm660-xiaomi-lavender-{tianma,shenchao,boe}.dtb
+  --initramfs <path>           Path to initramfs cpio image (default: build/kernel-out/initramfs-lavender.img)
+  --minimal-initramfs          Generate a minimal gzip cpio stub if initramfs does not exist yet
+  --panels "<list>"            Space-separated panel list (default: "${PANELS}")
+  --out-dir <dir>              Output directory (default: out/)
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --edition)
+      EDITION="$2"
+      if [[ "${EDITION}" == "dualboot-sd" ]]; then
+        ROOTFS_LABEL="LAVENDER_SD"
+        BOOT_PREFIX="boot-sd"
+      else
+        ROOTFS_LABEL="LAVENDER_SRV"
+        BOOT_PREFIX="boot"
+      fi
+      shift 2
+      ;;
     --kernel) KERNEL_IMAGE="$2"; shift 2 ;;
     --dtb-dir) DTB_DIR="$2"; shift 2 ;;
     --initramfs) INITRAMFS="$2"; shift 2 ;;
@@ -60,7 +73,7 @@ fi
 
 CMDLINE="root=LABEL=${ROOTFS_LABEL} rw rootwait console=tty0 loglevel=4 panic=10 pd_ignore_unused clk_ignore_unused"
 
-log "Compressing arm64 kernel Image with gzip -9..."
+log "Compressing arm64 kernel Image with gzip -9 (cmdline: root=LABEL=${ROOTFS_LABEL})..."
 gzip -9 -c "${KERNEL_IMAGE}" > "${TMP_WORK}/Image.gz"
 
 for panel in ${PANELS}; do
@@ -68,9 +81,15 @@ for panel in ${PANELS}; do
   [[ -f "${dtb_path}" ]] || die "DTB not found for panel '${panel}': ${dtb_path}"
 
   combined="${TMP_WORK}/Image.gz-dtb-${panel}"
-  out_boot="${OUT_DIR}/boot-${panel}.img"
+  out_boot="${OUT_DIR}/${BOOT_PREFIX}-${panel}.img"
 
   cat "${TMP_WORK}/Image.gz" "${dtb_path}" > "${combined}"
+
+  # Keep board name <= 15 bytes for AOSP v0 header
+  board_name="lav-${panel}"
+  if [[ "${EDITION}" == "dualboot-sd" ]]; then
+    board_name="lsd-${panel}"
+  fi
 
   python3 "${SCRIPT_DIR}/mkbootimg-v0.py" \
     --kernel "${combined}" \
@@ -82,16 +101,16 @@ for panel in ${PANELS}; do
     --tags_offset "${BOOT_TAGS_OFFSET}" \
     --pagesize "${BOOT_PAGESIZE}" \
     --cmdline "${CMDLINE}" \
-    --board "lav-${panel}" \
+    --board "${board_name}" \
     -o "${out_boot}"
 
   size_bytes="$(stat -c %s "${out_boot}")"
   if (( size_bytes > BOOT_MAX_BYTES )); then
-    die "boot-${panel}.img exceeds 64 MiB boot partition limit (${size_bytes} > ${BOOT_MAX_BYTES})!"
+    die "${BOOT_PREFIX}-${panel}.img exceeds 64 MiB partition limit (${size_bytes} > ${BOOT_MAX_BYTES})!"
   fi
-  log "Packed ${out_boot} (${size_bytes} bytes / $((size_bytes / 1024 / 1024)) MiB)"
+  log "Packed ${out_boot} (${size_bytes} bytes / $((size_bytes / 1024 / 1024)) MiB, board=${board_name})"
 done
 
 log "Generating AVB-disabled vbmeta.img (${VBMETA_BYTES} bytes)..."
 python3 "${SCRIPT_DIR}/make-vbmeta.py" --size "${VBMETA_BYTES}" -o "${OUT_DIR}/vbmeta.img"
-log "Boot image & vbmeta packaging complete."
+log "Boot image & vbmeta packaging complete (${EDITION})."

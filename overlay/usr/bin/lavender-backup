@@ -2,12 +2,15 @@
 set -euo pipefail
 
 # Lavender Automated Backup Engine
-# Backs up /srv/docker, /etc/lavender, and /opt/stacks to microSD (/mnt/sd/backups)
-# and/or remote restic / borg / rsync with retention pruning.
+# Backs up /srv/docker, /etc/lavender, and /opt/stacks to:
+#   - Dedicated eMMC edition: mounted microSD (/mnt/sd/backups)
+#   - Dual-Boot MicroSD edition: local /srv/backups on the MicroSD card
+#   - Optional remote restic / borg / rsync with retention pruning
 # Automatically skips runs while operating on UPS battery (/run/lavender/on-battery).
 
 CONF="${LAVENDER_BACKUP_CONF:-/etc/lavender/backup.conf}"
 ON_BATTERY_FLAG="${LAVENDER_ON_BATTERY_FLAG:-/run/lavender/on-battery}"
+EDITION_FILE="/etc/lavender/edition"
 LOG_TAG="lavender-backup"
 
 log() { logger -t "${LOG_TAG}" -- "$*"; printf '[%s] %s\n' "${LOG_TAG}" "$*"; }
@@ -20,6 +23,12 @@ fi
 if [[ -f "${CONF}" ]]; then
   # shellcheck disable=SC1090
   source "${CONF}"
+fi
+
+EDITION="emmc"
+if [[ -f "${EDITION_FILE}" ]]; then
+  # shellcheck disable=SC1090
+  source "${EDITION_FILE}"
 fi
 
 BACKUP_SOURCES="${BACKUP_SOURCES:-/srv/docker /etc/lavender /opt/stacks}"
@@ -40,16 +49,26 @@ fi
 
 STAMP="$(date -u +%Y%m%d-%H%M%S)"
 
-# 1. Local microSD backup (only when /mnt/sd is actually mounted)
-if [[ "${LOCAL_SD_ENABLED}" == "1" ]] && mountpoint -q /mnt/sd 2>/dev/null; then
-  mkdir -p "${LOCAL_SD_DIR}"
-  ARCHIVE="${LOCAL_SD_DIR}/lavender-${STAMP}.tar.zst"
-  log "Creating compressed microSD backup -> ${ARCHIVE}"
-  tar --zstd -cf "${ARCHIVE}" "${EXISTING_SOURCES[@]}"
-  find "${LOCAL_SD_DIR}" -maxdepth 1 -name 'lavender-*.tar.zst' -mtime "+${LOCAL_SD_KEEP_DAYS}" -delete || true
-  log "MicroSD backup complete (retention: ${LOCAL_SD_KEEP_DAYS} days)."
-else
-  log "MicroSD not mounted at /mnt/sd; skipping local microSD archive."
+# 1. Local archive backup
+if [[ "${LOCAL_SD_ENABLED}" == "1" ]]; then
+  if [[ "${EDITION}" == "dualboot-sd" ]]; then
+    DEST_DIR="/srv/backups"
+    mkdir -p "${DEST_DIR}"
+    ARCHIVE="${DEST_DIR}/lavender-${STAMP}.tar.zst"
+    log "Dual-Boot MicroSD edition: creating compressed local backup -> ${ARCHIVE}"
+    tar --zstd -cf "${ARCHIVE}" "${EXISTING_SOURCES[@]}"
+    find "${DEST_DIR}" -maxdepth 1 -name 'lavender-*.tar.zst' -mtime "+${LOCAL_SD_KEEP_DAYS}" -delete || true
+    log "Local MicroSD backup complete (retention: ${LOCAL_SD_KEEP_DAYS} days)."
+  elif mountpoint -q /mnt/sd 2>/dev/null; then
+    mkdir -p "${LOCAL_SD_DIR}"
+    ARCHIVE="${LOCAL_SD_DIR}/lavender-${STAMP}.tar.zst"
+    log "Creating compressed microSD backup -> ${ARCHIVE}"
+    tar --zstd -cf "${ARCHIVE}" "${EXISTING_SOURCES[@]}"
+    find "${LOCAL_SD_DIR}" -maxdepth 1 -name 'lavender-*.tar.zst' -mtime "+${LOCAL_SD_KEEP_DAYS}" -delete || true
+    log "MicroSD backup complete (retention: ${LOCAL_SD_KEEP_DAYS} days)."
+  else
+    log "MicroSD not mounted at /mnt/sd; skipping local microSD archive."
+  fi
 fi
 
 # 2. Optional remote backup backend

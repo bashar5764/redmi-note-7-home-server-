@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Lavender Dual-Boot Management CLI (Xiaomi Redmi Note 7 / xiaomi-lavender)
+# Lets Dual-Boot MicroSD users inspect boot status, locate pre-flash TWRP/dtbo/vbmeta
+# backups, or restore original TWRP recovery directly from inside Linux.
+
+EDITION_FILE="/etc/lavender/edition"
+RECOVERY_DEV="${LAVENDER_RECOVERY_DEV:-/dev/disk/by-partlabel/recovery}"
+DTBO_DEV="${LAVENDER_DTBO_DEV:-/dev/disk/by-partlabel/dtbo}"
+VBMETA_DEV="${LAVENDER_VBMETA_DEV:-/dev/disk/by-partlabel/vbmeta}"
+
+EDITION="emmc"
+if [[ -f "${EDITION_FILE}" ]]; then
+  # shellcheck disable=SC1090
+  source "${EDITION_FILE}"
+fi
+
+usage() {
+  cat <<'EOF'
+lavender-dualboot — Dual-Boot MicroSD & TWRP Recovery Helper (xiaomi-lavender)
+
+Usage:
+  lavender-dualboot status                       Show current edition, root device, and boot button combos
+  lavender-dualboot backup-info                  Search for backed-up original recovery/dtbo/vbmeta images
+  sudo lavender-dualboot restore-recovery [DIR]  Restore original TWRP recovery (+ optional dtbo/vbmeta)
+                                                 from backup DIR (or auto-located backup) with SHA-256 check
+  lavender-dualboot --help                       Show this help message
+EOF
+}
+
+find_backup_dir() {
+  local hint="${1:-}"
+  if [[ -n "${hint}" && -f "${hint}/recovery.img" ]]; then
+    printf '%s' "${hint}"
+    return 0
+  fi
+  for cand in \
+    /var/lib/lavender/backups/lavender-dualboot-backup \
+    /var/lib/lavender/backups/lavender-pre-flash-backup \
+    /srv/backups/lavender-dualboot-backup \
+    /mnt/sd/lavender-dualboot-backup; do
+    if [[ -f "${cand}/recovery.img" ]]; then
+      printf '%s' "${cand}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+cmd_status() {
+  local root_dev root_label
+  root_dev="$(findmnt -n -o SOURCE / 2>/dev/null || echo unknown)"
+  root_label="$(blkid -o value -s LABEL "${root_dev}" 2>/dev/null || echo unknown)"
+
+  echo "=== Lavender Boot Edition Status ==="
+  echo "  Edition     : ${EDITION}"
+  echo "  Root Device : ${root_dev} (LABEL=${root_label})"
+  echo ""
+  if [[ "${EDITION}" == "dualboot-sd" ]]; then
+    echo "  Dual-Boot Button Combos:"
+    echo "    Normal Power           -> Android (internal eMMC, untouched)"
+    echo "    Hold Volume Up + Power -> Debian Linux Home Server (MicroSD)"
+    echo "    Hold Volume Down + Pwr -> Fastboot Mode"
+    echo ""
+    echo "  Need TWRP/OrangeFox back?"
+    echo "    Option A (from Linux): sudo lavender-dualboot restore-recovery /path/to/backup"
+    echo "    Option B (from PC)   : Run INSTALL-WINDOWS.bat or ./installer/install.sh -> [3] Restore TWRP"
+  else
+    echo "  Dedicated 24/7 Internal eMMC Edition:"
+    echo "    Normal Power           -> Debian Linux Home Server (internal eMMC)"
+    echo "    Hold Volume Up + Power -> TWRP / OrangeFox Recovery"
+    echo "    Hold Volume Down + Pwr -> Fastboot Mode"
+  fi
+}
+
+cmd_backup_info() {
+  local bdir
+  if bdir="$(find_backup_dir "${1:-}" || true)" && [[ -n "${bdir}" ]]; then
+    echo "Found backup directory: ${bdir}"
+    ls -lh "${bdir}"
+  else
+    echo "No local recovery backup found inside Linux."
+    echo "Note: TWRP pre-flash backups are usually stored on your phone's Android storage (/sdcard/lavender-dualboot-backup)"
+    echo "or /cache/lavender-dualboot-backup. Copy recovery.img here or use Option [3] in the PC installer."
+  fi
+}
+
+flash_verified() {
+  local name="$1" src="$2" dst="$3"
+  [[ -f "${src}" ]] || { echo "  [SKIP] ${name}: backup file not found (${src})"; return 0; }
+  [[ -e "${dst}" ]] || { echo "  [ERROR] Target block device not found: ${dst}" >&2; return 1; }
+  local bytes exp_sha got_sha
+  bytes="$(wc -c < "${src}" | tr -d ' ')"
+  exp_sha="$(sha256sum "${src}" | awk '{print $1}')"
+  echo "  [RESTORE] ${name} (${bytes} bytes) -> ${dst}"
+  dd if="${src}" of="${dst}" bs=4096 conv=fsync status=none
+  sync
+  got_sha="$(dd if="${dst}" bs=4096 status=none | head -c "${bytes}" | sha256sum | awk '{print $1}')"
+  if [[ "${got_sha}" != "${exp_sha}" ]]; then
+    echo "  [ERROR] SHA-256 mismatch restoring ${name}! Expected ${exp_sha}, got ${got_sha}" >&2
+    return 1
+  fi
+  echo "  [OK] ${name} restored and SHA-256 verified (${exp_sha})."
+}
+
+cmd_restore_recovery() {
+  [[ "$(id -u)" -eq 0 ]] || { echo "ERROR: Run with sudo: sudo lavender-dualboot restore-recovery [BACKUP_DIR]" >&2; exit 1; }
+  local bdir
+  bdir="$(find_backup_dir "${1:-}" || true)"
+  if [[ -z "${bdir}" ]]; then
+    echo "ERROR: Could not locate recovery.img backup directory." >&2
+    echo "Pass the path explicitly, e.g.: sudo lavender-dualboot restore-recovery /srv/backups/lavender-dualboot-backup" >&2
+    exit 1
+  fi
+  echo "Restoring original TWRP/OrangeFox recovery from ${bdir}..."
+  flash_verified "recovery" "${bdir}/recovery.img" "${RECOVERY_DEV}"
+  if [[ "${2:-}" == "--all" ]]; then
+    flash_verified "dtbo" "${bdir}/dtbo.img" "${DTBO_DEV}"
+    flash_verified "vbmeta" "${bdir}/vbmeta.img" "${VBMETA_DEV}"
+  fi
+  echo "Done! Hold Volume Up + Power on next reboot to enter TWRP/OrangeFox."
+}
+
+case "${1:-status}" in
+  status)           cmd_status ;;
+  backup-info)      cmd_backup_info "${2:-}" ;;
+  restore-recovery) cmd_restore_recovery "${2:-}" "${3:-}" ;;
+  -h|--help)        usage ;;
+  *)                usage; exit 1 ;;
+esac

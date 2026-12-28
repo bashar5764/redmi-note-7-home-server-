@@ -1,6 +1,8 @@
 # Beginner Installation Guide — Redmi Note 7 (`xiaomi-lavender`) Home Server OS
 
-This guide walks you step-by-step from an unlocked Xiaomi Redmi Note 7 with TWRP/OrangeFox recovery to a running 24/7 Debian Home Server.
+> **Want the full step-by-step zero-jargon walkthrough for BOTH editions (Dual-Boot MicroSD keeping Android untouched + Dedicated 24/7 Internal eMMC)?** See **[docs/NOOB_GUIDE.md](NOOB_GUIDE.md)**!
+
+This quick reference covers the **Dedicated Internal eMMC Edition (`v1.1.0-emmc`)**. For the **Dual-Boot MicroSD Edition (`v1.1.0-dualboot-sd`)** (BalenaEtcher/Rufus or on-phone TWRP), follow [docs/NOOB_GUIDE.md](NOOB_GUIDE.md).
 
 ---
 

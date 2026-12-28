@@ -8,6 +8,14 @@ on:
     branches: [ main ]
   workflow_dispatch:
     inputs:
+      edition:
+        description: "Edition to build & release (emmc | dualboot-sd)"
+        required: true
+        default: "dualboot-sd"
+        type: choice
+        options:
+          - dualboot-sd
+          - emmc
       kernel_branch:
         description: "sdm660-mainline kernel branch"
         required: true
@@ -24,14 +32,14 @@ on:
         default: true
         type: boolean
       release_tag:
-        description: "Optional GitHub Release tag to publish out/release/* (e.g. v1.0.0)"
+        description: "Optional GitHub Release tag (e.g. v1.1.0-dualboot-sd or v1.1.0-emmc)"
         required: false
         default: ""
         type: string
 
 jobs:
   lint-and-unit-tests:
-    name: Static lint, kernel config, geometry, UPS & mock-TWRP tests
+    name: Static lint, kernel config, geometry, UPS & both mock-TWRP harnesses
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
@@ -40,11 +48,11 @@ jobs:
       - name: Build Docker cross-builder
         run: make docker-build
 
-      - name: Run automated test suite
+      - name: Run automated test suite (both editions)
         run: make test
 
   build-and-verify:
-    name: Full Build, Rootfs Audit, QEMU Smoke & Release
+    name: Full Build, Rootfs Audit, QEMU Smoke & GitHub Release
     needs: lint-and-unit-tests
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
@@ -53,6 +61,30 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Determine Edition & Release Metadata
+        id: meta
+        run: |
+          TAG_NAME="${{ inputs.release_tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name || '') }}"
+          if [[ -n "${{ inputs.edition }}" ]]; then
+            EDITION="${{ inputs.edition }}"
+          elif [[ "${TAG_NAME}" == *dualboot* || "${TAG_NAME}" == *-sd ]]; then
+            EDITION="dualboot-sd"
+          else
+            EDITION="emmc"
+          fi
+          if [[ "${EDITION}" == "dualboot-sd" ]]; then
+            RELEASE_DIR="out/release-dualboot-sd"
+            TITLE="Lavender Home Server OS — Dual-Boot MicroSD Edition (${TAG_NAME})"
+          else
+            RELEASE_DIR="out/release"
+            TITLE="Lavender Home Server OS — Dedicated 24/7 Internal eMMC Edition (${TAG_NAME})"
+          fi
+          echo "edition=${EDITION}" >> "$GITHUB_OUTPUT"
+          echo "release_dir=${RELEASE_DIR}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "title=${TITLE}" >> "$GITHUB_OUTPUT"
+          echo "Resolved EDITION=${EDITION}, RELEASE_DIR=${RELEASE_DIR}, TAG=${TAG_NAME}"
 
       - name: Free disk space on runner
         run: |
@@ -74,40 +106,101 @@ jobs:
 
       - name: Build kernel, Debian Trixie rootfs, boot images & release bundle
         env:
+          EDITION: ${{ steps.meta.outputs.edition }}
           KERNEL_BRANCH: ${{ inputs.kernel_branch || 'sdm660-7.3.y' }}
           KERNEL_COMMIT: ${{ inputs.kernel_commit || '7a8151b7c7' }}
         run: |
           make kernel KERNEL_BRANCH="$KERNEL_BRANCH" KERNEL_COMMIT="$KERNEL_COMMIT"
-          if [ "${{ inputs.build_full_image }}" != "false" ]; then
-            make rootfs KERNEL_BRANCH="$KERNEL_BRANCH" KERNEL_COMMIT="$KERNEL_COMMIT"
-            make bootimg
-            make release-bundle
+          if [[ "${{ github.event_name }}" != "workflow_dispatch" || "${{ inputs.build_full_image }}" != "false" ]]; then
+            make rootfs EDITION="$EDITION" KERNEL_BRANCH="$KERNEL_BRANCH" KERNEL_COMMIT="$KERNEL_COMMIT"
+            make bootimg EDITION="$EDITION"
+            make release-bundle EDITION="$EDITION"
           else
-            make bootimg-minimal
+            make bootimg-minimal EDITION="$EDITION"
           fi
 
       - name: Run deep rootfs stability audit
-        if: inputs.build_full_image != false
-        run: make audit
+        if: github.event_name != 'workflow_dispatch' || inputs.build_full_image != false
+        env:
+          EDITION: ${{ steps.meta.outputs.edition }}
+        run: make audit EDITION="$EDITION"
 
       - name: Run live QEMU aarch64 VM smoke test
-        if: inputs.build_full_image != false
-        run: make vm-smoke
+        if: github.event_name != 'workflow_dispatch' || inputs.build_full_image != false
+        env:
+          EDITION: ${{ steps.meta.outputs.edition }}
+        run: make vm-smoke EDITION="$EDITION"
 
-      - name: Upload release artifacts
-        if: inputs.build_full_image != false
+      - name: Upload workflow artifacts
+        if: github.event_name != 'workflow_dispatch' || inputs.build_full_image != false
         uses: actions/upload-artifact@v4
         with:
-          name: lavender-home-server-release
-          path: out/release/*
+          name: lavender-home-server-${{ steps.meta.outputs.edition }}
+          path: ${{ steps.meta.outputs.release_dir }}/*
 
       - name: Publish GitHub Release
-        if: (startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != '') && inputs.build_full_image != false
+        if: (startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != '') && (github.event_name != 'workflow_dispatch' || inputs.build_full_image != false)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG_NAME: ${{ inputs.release_tag || github.ref_name }}
+          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
+          EDITION: ${{ steps.meta.outputs.edition }}
+          RELEASE_DIR: ${{ steps.meta.outputs.release_dir }}
+          RELEASE_TITLE: ${{ steps.meta.outputs.title }}
         run: |
-          gh release create "$TAG_NAME" out/release/* \
-            --title "Lavender Home Server OS ($TAG_NAME)" \
-            --notes "Dedicated 24/7 Debian 13 (Trixie) arm64 Headless Home Server OS for Xiaomi Redmi Note 7 (xiaomi-lavender). Verified via make test, make audit, and live QEMU aarch64 smoke testing." \
-            || gh release upload "$TAG_NAME" out/release/* --clobber
+          python3 - <<'PY'
+          import os, textwrap
+          edition = os.environ["EDITION"]
+          if edition == "dualboot-sd":
+              notes = textwrap.dedent("""\
+              ## Dual-Boot MicroSD Edition — Keeps Android 100% Untouched!
+
+              > **New to Linux or flashing?** Follow the step-by-step **[Complete Foolproof Noob Guide](https://github.com/bashar5764/redmi-note-7-home-server-/blob/main/docs/NOOB_GUIDE.md)**!
+              > Want the **Dedicated 24/7 Internal eMMC Edition** instead? See the **[`v1.1.0-emmc`](https://github.com/bashar5764/redmi-note-7-home-server-/releases/tag/v1.1.0-emmc)** release.
+
+              ### Which Files to Download?
+              - **Option A (Easiest with PC Card Reader — BalenaEtcher / Rufus):**
+                1. `debian-lavender-dualboot-sd-sdcard.img.xz` — Flash directly to your MicroSD card (16–512 GB, auto-expands to 100% on first boot!)
+                2. `debian-lavender-dualboot-sd-recovery-slot.zip` — Flash in TWRP/OrangeFox to enable Dual-Boot (auto-detects Tianma/Shenchao/BOE, backs up original TWRP/`dtbo`/`vbmeta`)
+              - **Option B (No PC Card Reader Needed — On-Phone TWRP):**
+                1. `debian-lavender-dualboot-sd-full-recovery-installer.zip` — All-in-one TWRP zip that writes Linux to your MicroSD card AND sets up Dual-Boot in 1 swipe
+              - **1-Flash Undo / Rollback:** `debian-lavender-dualboot-sd-uninstall-restore.zip`
+              - **Standalone Fastboot Files:** `boot-sd-{tianma,shenchao,boe}.img`, `vbmeta.img`, and `SHA256SUMS`
+
+              ### Boot Controls
+              - **Normal Power Button** → Android (100% untouched — tested for LineageOS/crDroid/PixelOS)
+              - **Hold Volume Up + Power** → Debian 13 (Trixie) 24/7 Home Server (`Docker + CasaOS + Dockge + Tailscale + UPS Guard`)
+              - **First-Boot Setup over USB-C:** `ssh admin@172.16.42.1` (password: `lavender`) → `sudo lavender-setup`
+
+              ### Automated Verification Passed
+              - `make test`: All shell/Python scripts, Docker/OCI kernel config, AOSP v0 boot & AVB vbmeta geometry, UPS state machine, MBR SD packer, and POSIX mock-TWRP harnesses (Tianma/Shenchao/BOE + rollback)
+              - `make audit EDITION=dualboot-sd`: All 20 systemd units, CA trust store, PR #188 WCN3990 `firmware-5.bin` patch + APT hook, SSH-safe firewall init, `e2fsck -fn`
+              - `make vm-smoke EDITION=dualboot-sd`: Booted live in `qemu-system-aarch64` from partitioned MBR SD disk (+1 GiB auto-grow verified!), 0 failed units, Docker + Compose v2 active, CasaOS/Caddy/Dockge HTTP 200, UFW active, `lavender-doctor --check` 0 failures
+              """)
+          else:
+              notes = textwrap.dedent("""\
+              ## Dedicated 24/7 Internal eMMC Edition — Full Internal Storage Home Server
+
+              > **New to Linux or flashing?** Follow the step-by-step **[Complete Foolproof Noob Guide](https://github.com/bashar5764/redmi-note-7-home-server-/blob/main/docs/NOOB_GUIDE.md)**!
+              > Want to **keep Android untouched** and boot from a MicroSD card instead? See the **[`v1.1.0-dualboot-sd`](https://github.com/bashar5764/redmi-note-7-home-server-/releases/tag/v1.1.0-dualboot-sd)** release!
+
+              ### Which Files to Download?
+              - **Easiest (1-Flash TWRP / OrangeFox):** `debian-lavender-full-recovery-installer.zip` (auto-detects Tianma/Shenchao/BOE, backs up original `boot`/`dtbo`/`vbmeta`/`recovery`, flashes everything)
+              - **Kernel-Only Updater (Preserves Data):** `debian-lavender-boot-only.zip`
+              - **1-Flash Undo / Rollback to Android:** `debian-lavender-uninstall-restore.zip`
+              - **Standalone Fastboot Files:** `debian-lavender-server-rootfs.img.xz`, `boot-{tianma,shenchao,boe}.img`, `vbmeta.img`, and `SHA256SUMS`
+
+              ### First-Boot Setup
+              - Reboot after flashing, keep USB-C plugged into your PC, wait ~45 seconds, and run:
+                `ssh admin@172.16.42.1` (default password: `lavender`) → `sudo lavender-setup`
+
+              ### Automated Verification Passed
+              - `make test`, `make audit EDITION=emmc`, and live `qemu-system-aarch64` `make vm-smoke EDITION=emmc` (0 failed units, Docker + Compose v2 active, CasaOS/Caddy/Dockge HTTP 200, UFW active, `lavender-doctor --check` 0 failures).
+              """)
+          with open("/tmp/release-notes.md", "w", encoding="utf-8") as f:
+              f.write(notes)
+          PY
+
+          gh release create "$TAG_NAME" ${RELEASE_DIR}/* \
+            --title "$RELEASE_TITLE" \
+            --notes-file /tmp/release-notes.md \
+            || gh release upload "$TAG_NAME" ${RELEASE_DIR}/* --clobber

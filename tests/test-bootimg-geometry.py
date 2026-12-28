@@ -17,7 +17,7 @@ MAX_BOOT_BYTES = 64 * 1024 * 1024
 FDT_MAGIC = b"\xd0\x0d\xfe\xed"
 
 
-def check_bootimg(path: str) -> None:
+def check_bootimg(path: str, expected_label: str = "LAVENDER_SRV") -> None:
     size = os.path.getsize(path)
     assert size <= MAX_BOOT_BYTES, f"{path}: exceeds 64 MiB limit ({size} > {MAX_BOOT_BYTES})"
     assert size % EXPECTED_PAGESIZE == 0, f"{path}: size {size} not aligned to {EXPECTED_PAGESIZE}"
@@ -56,7 +56,8 @@ def check_bootimg(path: str) -> None:
     assert ramdisk_size > 0, f"{path}: empty ramdisk"
 
     cmdline = cmdline_raw.split(b"\x00", 1)[0].decode("ascii")
-    assert "root=LABEL=LAVENDER_SRV" in cmdline, f"{path}: missing root=LABEL=LAVENDER_SRV in cmdline: {cmdline}"
+    expected_root = f"root=LABEL={expected_label}"
+    assert expected_root in cmdline, f"{path}: missing {expected_root} in cmdline: {cmdline}"
     assert "panic=10" in cmdline, f"{path}: missing panic=10 in cmdline: {cmdline}"
 
     # Verify gzipped kernel + appended FDT DTB magic inside kernel payload
@@ -65,7 +66,7 @@ def check_bootimg(path: str) -> None:
     assert FDT_MAGIC in payload, f"{path}: appended DTB FDT magic (0xd00dfeed) not found in kernel payload"
 
     board = board_raw.split(b"\x00", 1)[0].decode("ascii")
-    print(f"  [PASS] {os.path.basename(path)}: v0 ok, board={board}, size={size} bytes, appended DTB verified")
+    print(f"  [PASS] {os.path.basename(path)}: v0 ok, board={board}, label={expected_label}, size={size} bytes, appended DTB verified")
 
 
 def check_vbmeta(path: str) -> None:
@@ -85,12 +86,13 @@ def check_vbmeta(path: str) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Validate xiaomi-lavender boot.img & vbmeta.img geometry")
     parser.add_argument("--vbmeta", required=True, help="Path to vbmeta.img")
+    parser.add_argument("--expected-label", default="LAVENDER_SRV", help="Expected root=LABEL=... in cmdline")
     parser.add_argument("bootimgs", nargs="+", help="Paths to boot-*.img")
     args = parser.parse_args()
 
     check_vbmeta(args.vbmeta)
     for b in args.bootimgs:
-        check_bootimg(b)
+        check_bootimg(b, args.expected_label)
     return 0
 
 

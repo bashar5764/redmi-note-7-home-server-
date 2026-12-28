@@ -2,11 +2,18 @@
 set -euo pipefail
 
 # Safely auto-mounts optional microSD card (/dev/mmcblk1p1) at /mnt/sd for NAS, media, and backups.
+# In Dual-Boot MicroSD edition, /dev/mmcblk1p1 IS already the root filesystem (/), so skip cleanly.
 
 DEV="${1:-/dev/mmcblk1p1}"
 MOUNT_POINT="/mnt/sd"
 
 [[ -b "${DEV}" ]] || exit 0
+
+ROOT_DEV="$(findmnt -n -o SOURCE / 2>/dev/null || true)"
+if [[ "${ROOT_DEV}" == "${DEV}" ]]; then
+  exit 0
+fi
+
 mkdir -p "${MOUNT_POINT}"
 
 if mountpoint -q "${MOUNT_POINT}"; then
